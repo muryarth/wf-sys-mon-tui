@@ -3,8 +3,14 @@ using System.Runtime.InteropServices;
 namespace WfSysMon;
 
 abstract record InputEvent;
-sealed record KeyInput(ConsoleKey Key, char Char) : InputEvent;
-sealed record MouseInput(int X, int Y, bool Click, int Wheel) : InputEvent;
+// Ctrl: so o Ctrl, sem Alt (Ctrl+Alt e o AltGr, que digita caracteres como / e ? em alguns teclados).
+sealed record KeyInput(ConsoleKey Key, char Char, bool Ctrl = false, bool Shift = false) : InputEvent;
+// Sem clique e sem roda: o ponteiro so se moveu (hover). Held: com o botao esquerdo apertado (arrasto).
+// Horizontal: roda inclinada para o lado ou Shift+roda; Wheel > 0 vai para a esquerda.
+sealed record MouseInput(int X, int Y, bool Click, int Wheel, bool Held = false, bool Horizontal = false) : InputEvent
+{
+    public bool Move => !Click && Wheel == 0;
+}
 
 // Teclado e mouse pela API de console do Windows. Tambem aceita cliques que cheguem como sequencias
 // SGR (ESC [ < b ; x ; y M), porque alguns terminais os entregam assim. Todo comando tem atalho de
@@ -14,6 +20,8 @@ sealed class InputReader : IDisposable
     const uint EnableProcessedInput = 0x1, EnableWindowInput = 0x8, EnableMouseInput = 0x10, EnableExtendedFlags = 0x80;
     const ushort KeyEvent = 1, MouseEvent = 2;
     const uint MouseWheeled = 0x4, MouseMoved = 0x1, LeftButton = 0x1;
+    const uint RightAltPressed = 0x1, LeftAltPressed = 0x2, RightCtrlPressed = 0x4, LeftCtrlPressed = 0x8, ShiftPressed = 0x10;
+    const uint MouseHWheeled = 0x8;
 
     readonly nint _handle = GetStdHandle(-10);
     readonly uint _savedMode;
@@ -47,7 +55,9 @@ sealed class InputReader : IDisposable
                 while (Console.KeyAvailable)
                 {
                     var key = Console.ReadKey(true);
-                    events.Add(new KeyInput(key.Key, key.KeyChar));
+                    events.Add(new KeyInput(key.Key, key.KeyChar,
+                        key.Modifiers.HasFlag(ConsoleModifiers.Control) && !key.Modifiers.HasFlag(ConsoleModifiers.Alt),
+                        key.Modifiers.HasFlag(ConsoleModifiers.Shift)));
                 }
             }
             catch (InvalidOperationException) { /* entrada redirecionada: sem teclado */ }
@@ -73,7 +83,9 @@ sealed class InputReader : IDisposable
                 ParseSequence(events);
                 return;
             }
-            events.Add(new KeyInput((ConsoleKey)record.Key.VirtualKeyCode, c));
+            var state = record.Key.ControlKeyState;
+            var ctrl = (state & (LeftCtrlPressed | RightCtrlPressed)) != 0 && (state & (LeftAltPressed | RightAltPressed)) == 0;
+            events.Add(new KeyInput((ConsoleKey)record.Key.VirtualKeyCode, c, ctrl, (state & ShiftPressed) != 0));
         }
         else if (record.EventType == MouseEvent)
         {
@@ -81,13 +93,23 @@ sealed class InputReader : IDisposable
             var y = m.Y - WindowTop();
             if ((m.EventFlags & MouseWheeled) != 0)
             {
-                events.Add(new MouseInput(m.X, y, false, (int)m.ButtonState < 0 ? -1 : 1));
+                var shift = (m.ControlKeyState & ShiftPressed) != 0;   // Shift+roda rola para o lado
+                events.Add(new MouseInput(m.X, y, false, (int)m.ButtonState < 0 ? -1 : 1, Horizontal: shift));
+            }
+            else if ((m.EventFlags & MouseHWheeled) != 0)
+            {
+                // Roda inclinada: positivo e para a direita.
+                events.Add(new MouseInput(m.X, y, false, (int)m.ButtonState < 0 ? 1 : -1, Horizontal: true));
             }
             else if ((m.EventFlags & MouseMoved) == 0)
             {
                 var down = (m.ButtonState & LeftButton) != 0;
                 if (down && !_leftDown) events.Add(new MouseInput(m.X, y, true, 0));
                 _leftDown = down;
+            }
+            else
+            {
+                events.Add(new MouseInput(m.X, y, false, 0, (m.ButtonState & LeftButton) != 0));
             }
         }
     }
@@ -122,6 +144,7 @@ sealed class InputReader : IDisposable
             if (button == 64) events.Add(new MouseInput(x - 1, y - 1, false, 1));
             else if (button == 65) events.Add(new MouseInput(x - 1, y - 1, false, -1));
             else if (button == 0 && last == 'M') events.Add(new MouseInput(x - 1, y - 1, true, 0));
+            else if ((button & 32) != 0) events.Add(new MouseInput(x - 1, y - 1, false, 0, (button & 3) == 0));  // movimento; 32 = com o esquerdo apertado
         }
     }
 

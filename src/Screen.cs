@@ -20,9 +20,9 @@ static class Screen
 
     public static void Leave() => Write($"{MouseOff}{Esc}0m{Esc}?25h{Esc}?1049l");
 
-    // Pede ao terminal cliques e roda do mouse (ver InputReader).
-    const string MouseOn = "\u001b[?1000h\u001b[?1006h";
-    const string MouseOff = "\u001b[?1006l\u001b[?1000l";
+    // Pede ao terminal cliques, roda e movimento do mouse (ver InputReader); o movimento e para o hover.
+    const string MouseOn = "\u001b[?1000h\u001b[?1003h\u001b[?1006h";
+    const string MouseOff = "\u001b[?1006l\u001b[?1003l\u001b[?1000l";
 
     public static (int W, int H) Size()
     {

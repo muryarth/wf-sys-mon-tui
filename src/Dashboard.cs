@@ -127,10 +127,11 @@ static class Dashboard
     }
 
     // Algum painel ainda esta esperando dados: o indicador precisa continuar girando.
-    public static bool IsLoading(IReadOnlyList<IHardware> hardware, CopilotState copilot, ClaudeState claude) =>
+    public static bool IsLoading(IReadOnlyList<IHardware> hardware, CopilotState copilot, ClaudeState claude, PixelLabState? pixelLab = null) =>
         hardware.Count == 0
         || (Settings.Current.ShowCopilot && copilot.Snapshot is null && !copilot.NeedsLogin && copilot.Error is null)
-        || (Settings.Current.ShowClaude && (!claude.AccountChecked || claude.Month is null));
+        || (Settings.Current.ShowClaude && (!claude.AccountChecked || claude.Month is null))
+        || (Settings.Current.ShowPixelLab && pixelLab is { Snapshot: null, NeedsLogin: false, Error: null });
 
     public static List<Panel> HardwarePanels(IReadOnlyList<IHardware> hardware, int colWidth)
     {
@@ -159,10 +160,11 @@ static class Dashboard
         return panels;
     }
 
-    public static List<Panel> AiPanels(CopilotState copilot, ClaudeState claude, AuthState auth, int colWidth) =>
+    public static List<Panel> AiPanels(CopilotState copilot, ClaudeState claude, AuthState auth, int colWidth, PixelLabState? pixelLab = null) =>
         [
             .. Settings.Current.ShowCopilot ? [CopilotPanel(copilot, auth, colWidth)] : Array.Empty<Panel>(),
             .. Settings.Current.ShowClaude ? [ClaudePanel(claude, colWidth)] : Array.Empty<Panel>(),
+            .. Settings.Current.ShowPixelLab && pixelLab is not null ? [PixelLabPanel(pixelLab, colWidth)] : Array.Empty<Panel>(),
         ];
 
     // ---------------------------------------------------------------- CPU
@@ -554,6 +556,87 @@ static class Dashboard
         return Styled(t, "Claude", Theme.Claude, Icons.Claude);
     }
 
+    // ------------------------------------------------------------ PixelLab
+
+    static Panel PixelLabSkeleton(int colWidth)
+    {
+        var t = Kv();
+        t.AddRow(Label(T("Plano", "Plan")), Loading());
+        t.AddRow(Label(T("Consumo", "Usage")), FadedBar(colWidth));
+        t.AddRow(Label(T("Gerações", "Generations")), Faded);
+        t.AddRow(Label(T("Créditos", "Credits")), Faded);
+        t.AddEmptyRow();
+        t.AddRow(Label(T("Atualizado", "Updated")), Faded);
+        return Styled(t, "PixelLab", Theme.PixelLab, Icons.PixelLab);
+    }
+
+    // Saldo da conta (pela API): geracoes do plano e creditos avulsos em US$.
+    internal static Panel PixelLabPanel(PixelLabState state, int colWidth)
+    {
+        const string title = "PixelLab";
+        if (state.NeedsLogin)
+            return Styled(new Markup(NeedsAccount(T("Não conectado", "Not connected"))), title, Theme.PixelLab, Icons.PixelLab);
+
+        if (state.Snapshot is not { } snap)
+        {
+            return state.Error is { } err
+                ? Styled(new Markup($"[bold {Theme.Bad}]{T("Erro", "Error")}:[/] {Markup.Escape(err)}"), title, Theme.PixelLab, Icons.PixelLab)
+                : PixelLabSkeleton(colWidth);
+        }
+
+        var t = Kv();
+        var plan = PixelLabPlanName(snap.Plan ?? snap.Status);
+        var status = snap.Status?.ToLowerInvariant() switch
+        {
+            "trial" => $"[{Theme.Unit}]{T("teste", "trial")}[/]",
+            "expired" => $"[bold {Theme.Bad}]{T("expirado", "expired")}[/]",
+            "none" => $"[{Theme.Unit}]{T("sem assinatura", "no subscription")}[/]",
+            _ => "",
+        };
+        // O status so aparece quando diz algo alem do nome do plano (ex.: plano pago ja expirado).
+        var showStatus = status.Length > 0 && snap.Plan is not null && !string.Equals(snap.Plan, snap.Status, StringComparison.OrdinalIgnoreCase);
+        t.AddRow(Label(T("Plano", "Plan")), plan is null ? Unavailable()
+            : $"[bold {Theme.PixelLab}]{Markup.Escape(plan)}[/]" + (showStatus ? $"  {status}" : ""));
+
+        if (snap.Total > 0)
+        {
+            var used = Math.Max(0, snap.Total - snap.Generations);
+            var usedPct = (float)Math.Clamp(used / snap.Total * 100, 0, 100);
+            var band = BudgetColor(usedPct);
+            t.AddRow(Label(T("Consumo", "Usage")), LoadBar(usedPct, ValueBar(colWidth)));
+            t.AddRow(Label(T("Gerações", "Generations")), WithRightBadge(
+                $"[{band}]{Credits(used)}[/] [{Theme.Unit}]/ {Credits(snap.Total)} {T("usadas", "used")}[/]",
+                $"[bold black on {band}] {Credits(snap.Generations)} {T("restantes", "left")} [/]",
+                colWidth));
+        }
+        else
+        {
+            t.AddRow(Label(T("Gerações", "Generations")), $"[{Theme.Unit}]{T("sem plano de gerações", "no generation plan")}[/]");
+        }
+
+        var usdColor = snap.Usd > 0 ? Theme.Money : Theme.Unit;
+        t.AddRow(Label(T("Créditos", "Credits")), $"[bold {usdColor}]US$ {snap.Usd:F2}[/]");
+
+        // Vale para o painel todo: fica por ultimo e separado do resto.
+        t.AddEmptyRow();
+        var updated = state.Loading ? $"[{Theme.Warn}]{T("atualizando...", "updating...")}[/]" : $"[{Theme.Clock}]{snap.FetchedAt:HH:mm:ss}[/]";
+        if (state.Error is { } e) updated += $" [{Theme.Bad}]({Markup.Escape(e)})[/]";
+        t.AddRow(Label(T("Atualizado", "Updated")), updated);
+
+        return Styled(t, title, Theme.PixelLab, Icons.PixelLab);
+    }
+
+    internal static string? PixelLabPlan(PixelLabSnapshot snap) => PixelLabPlanName(snap.Plan ?? snap.Status);
+
+    static string? PixelLabPlanName(string? plan) => plan?.ToLowerInvariant() switch
+    {
+        null or "" => null,
+        "trial" => "Trial",
+        "none" => T("Sem plano", "No plan"),
+        _ => string.Join(' ', plan.Replace('_', ' ').Replace('-', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(w => char.ToUpperInvariant(w[0]) + w[1..])),
+    };
+
     // Empurra o selo ate a ponta direita da coluna de valor, alinhado com o percentual das barras.
     static string WithRightBadge(string text, string badge, int colWidth)
     {
@@ -747,6 +830,7 @@ static class Theme
     public const string Storage = "gold1";
     public const string Copilot = "orchid";
     public const string Claude = "salmon1";
+    public const string PixelLab = "palegreen1";
 
     public const string HardwareSection = "steelblue1";
     public const string AiSection = "mediumorchid1";
@@ -758,6 +842,8 @@ static class Theme
     public const string Highlight = "grey35";
     public const string TabActive = "dodgerblue2";
     public const string TabIdle = "grey19";
+    public const string Fold = "grey19";        // fundo do cabecalho de secao e da tira recolhida
+    public const string FoldHover = "grey30";   // o mesmo, com o ponteiro em cima
 
     public const string Label = "grey70";
     public const string Unit = "grey50";
@@ -775,4 +861,12 @@ static class Theme
     public const string Hot = "darkorange";
     public const string Bad = "red1";
     public const string BarEmpty = "grey23";
+
+    // Tabela de processos
+    public const string TableHead = "grey27";       // barra do cabecalho, mais clara que as linhas
+    public const string TableHeadHover = "grey39";
+    public const string Pid = "lightslategrey";     // PID: secundario, mas com tom proprio, distinto da unidade
+    public const string Idle = "grey35";            // valor zerado ou ocioso: some no fundo
+    public const string RowHover = "grey23";        // linha com o ponteiro em cima
+    public const string RowSelected = "grey30";     // linha selecionada (teclado ou clique): mais forte que o hover
 }

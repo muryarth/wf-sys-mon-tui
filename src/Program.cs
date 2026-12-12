@@ -97,11 +97,17 @@ static class Program
         using var claude = new ClaudeUsage();
         claude.Start();
 
+        using var pixelLab = new PixelLabUsage();
+        pixelLab.Start();
+
+        using var processes = new ProcessMonitor();
+        processes.Start();
+
         using var updater = new Updater();
         updater.CleanupOldFiles();
 
         var app = new TuiApp(new UiActions(
-            Refresh: () => { copilot.RefreshNow(); claude.CheckAccountNow(); },
+            Refresh: () => { copilot.RefreshNow(); claude.CheckAccountNow(); pixelLab.RefreshNow(); processes.RefreshNow(); },
             LoginGitHub: auth.Start,
             HasGitHubCli: () => GitHubAuth.FindGh() is not null,
             LoginClaude: OpenClaudeLogin,
@@ -124,7 +130,30 @@ static class Program
             RemoveService: done => _ = Task.Run(async () => done(await ServiceInstaller.RequestAsync(ServiceInstaller.UninstallArgument))),
             CheckUpdate: updater.Check,
             InstallUpdate: updater.Install,
-            Quit: cts.Cancel));
+            Quit: cts.Cancel,
+            OpenPixelLabAccount: () => GitHubAuth.OpenBrowser(PixelLabUsage.AccountUrl),
+            SavePixelLabToken: (token, done) => _ = Task.Run(async () =>
+            {
+                // So guarda o que o PixelLab aceitou: um token errado nao fica salvo.
+                var failure = await PixelLabUsage.ValidateAsync(token) ?? PixelLabCredential.Save(token);
+                if (failure is null) pixelLab.Reset();
+                done(failure);
+            }),
+            LogoutPixelLab: done => _ = Task.Run(() =>
+            {
+                var failure = PixelLabCredential.FromEnvironment
+                    ? T($"o token vem da variável {PixelLabCredential.EnvVar}; remova-a para sair", $"the token comes from the {PixelLabCredential.EnvVar} variable; remove it to sign out")
+                    : PixelLabCredential.Delete();
+                pixelLab.Reset();
+                done(failure);
+            }),
+            WatchProcesses: on => processes.Active = on,
+            KillProcesses: (targets, done) => _ = Task.Run(() =>
+            {
+                var failure = ProcessKiller.Kill(targets);
+                processes.RefreshNow();
+                done(failure);
+            })));
 
         using var input = new InputReader();
         LocalSensors? local = null;
@@ -136,6 +165,8 @@ static class Program
             var lastSensorVersion = -1;
             var lastCopilotVersion = -1;
             var lastClaudeVersion = -1;
+            var lastPixelLabVersion = -1;
+            var lastProcessVersion = -1;
             var lastAuth = auth.State;
             var lastUpdate = updater.State;
             DateTime? installedAt = null;
@@ -212,6 +243,20 @@ static class Program
                     dirty = true;
                 }
 
+                var procs = processes.Snapshot;
+                if (procs is not null && procs.Version != lastProcessVersion)
+                {
+                    lastProcessVersion = procs.Version;
+                    dirty = true;
+                }
+
+                var pstate = pixelLab.State;
+                if (pstate.Version != lastPixelLabVersion)
+                {
+                    lastPixelLabVersion = pstate.Version;
+                    dirty = true;
+                }
+
                 var astate = auth.State;
                 if (!ReferenceEquals(astate, lastAuth))
                 {
@@ -246,7 +291,7 @@ static class Program
                 }
 
                 // O indicador de "carregando" precisa girar mesmo sem novas leituras.
-                dirty |= Dashboard.IsLoading(local?.Hardware ?? Volatile.Read(ref remoteHardware), cstate, clstate);
+                dirty |= Dashboard.IsLoading(local?.Hardware ?? Volatile.Read(ref remoteHardware), cstate, clstate, pstate);
 
                 if (dirty && Monitor.TryEnter(sensorGate))
                 {
@@ -258,7 +303,7 @@ static class Program
                             : isAdmin ? SensorMode.Elevated
                             : SensorMode.Limited;
 
-                        var data = new UiData(hardware, cstate, clstate, astate, mode, LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled, ustate, updater.CanInstall);
+                        var data = new UiData(hardware, cstate, clstate, astate, mode, LibreHardwareMonitor.PawnIo.PawnIo.IsInstalled, ustate, updater.CanInstall, pstate, procs);
                         var frame = app.Build(data, size.W, size.H);
                         Screen.DrawRows(frame.Rows, clearFirst || app.TakeClearRequest());
                         dirty = false;

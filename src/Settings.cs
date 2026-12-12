@@ -27,9 +27,10 @@ sealed class Settings
     public bool SetupSeen { get; set; }
     public bool ShowCopilot { get; set; } = true;
     public bool ShowClaude { get; set; } = true;
+    public bool ShowPixelLab { get; set; } = true;
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool AnyAgentVisible => ShowCopilot || ShowClaude;
+    public bool AnyAgentVisible => ShowCopilot || ShowClaude || ShowPixelLab;
 
     static Settings Load()
     {
@@ -79,4 +80,8 @@ static class Icons
     public static string Disk => I("[o]");
     public static string Copilot => I("<^>");
     public static string Claude => I("<*>");
+    public static string PixelLab => I("{#}");
+
+    // ◷ (U+25F7) esta na Cascadia Mono, a fonte padrao do Windows Terminal: uma celula, sem virar emoji.
+    public static string Clock => Spectre.Console.AnsiConsole.Profile.Capabilities.Unicode ? I("◷") : "";
 }

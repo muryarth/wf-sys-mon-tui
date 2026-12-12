@@ -9,7 +9,7 @@ namespace WfSysMon;
 enum SensorMode { Service, ServiceOutdated, Elevated, Limited }
 
 // DriverInstalled: PawnIO, o driver que a biblioteca de sensores usa para o acesso de baixo nivel.
-sealed record UiData(IReadOnlyList<IHardware> Hardware, CopilotState Copilot, ClaudeState Claude, AuthState Auth, SensorMode Mode, bool DriverInstalled = true, UpdateState? Update = null, bool CanInstallUpdate = false);
+sealed record UiData(IReadOnlyList<IHardware> Hardware, CopilotState Copilot, ClaudeState Claude, AuthState Auth, SensorMode Mode, bool DriverInstalled = true, UpdateState? Update = null, bool CanInstallUpdate = false, PixelLabState? PixelLab = null, ProcessSnapshot? Processes = null);
 
 sealed record UiActions(
     Action Refresh,
@@ -24,11 +24,20 @@ sealed record UiActions(
     Action<Action<string?>> RemoveService,
     Action CheckUpdate,
     Action<bool> InstallUpdate,   // true: atualiza tambem o servico de sensores
-    Action Quit);
+    Action Quit,
+    Action? OpenPixelLabAccount = null,                          // abre a pagina do token no navegador
+    Action<string, Action<string?>>? SavePixelLabToken = null,   // confere e guarda; null = sucesso, ou o motivo
+    Action<Action<string?>>? LogoutPixelLab = null,
+    Action<bool>? WatchProcesses = null,                                        // a aba Processos esta aberta?
+    Action<IReadOnlyList<ProcessInfo>, Action<string?>>? KillProcesses = null);  // null = todos encerrados, ou o que falhou
 
-sealed record HitArea(int X, int Y, int W, int H, Action Action);
+// Hover: chave do item que muda de aparencia com o ponteiro em cima (null = nenhum).
+sealed record HitArea(int X, int Y, int W, int H, Action Action, string? Hover = null);
 
 sealed record ColumnView(string Key, int X, int Y, int W, int H, int ContentHeight);
+// Barra de rolagem desenhada: o marcador (thumb) pode ser arrastado com o mouse.
+// Horizontal: Y e a linha da barra, X o inicio, H o comprimento e ThumbTop a posicao do marcador na linha.
+sealed record ScrollBarView(string Key, int X, int Y, int H, int ThumbTop, int ThumbSize, int Max, bool Horizontal = false);
 
 sealed class Frame(int width, int height)
 {
@@ -37,19 +46,21 @@ sealed class Frame(int width, int height)
     public string[] Rows { get; } = Enumerable.Repeat("", height).ToArray();
     public List<HitArea> Regions { get; } = [];
     public List<ColumnView> Columns { get; } = [];
+    public List<ScrollBarView> ScrollBars { get; } = [];
 }
 
 // Estado e layout da tela. Nao toca no console: Build devolve as linhas e as areas clicaveis,
 // e Handle reage a teclado e mouse. Assim todo o comportamento pode ser testado sem terminal.
-sealed class TuiApp(UiActions actions)
+sealed partial class TuiApp(UiActions actions)
 {
-    enum Page { Main, Accounts, Settings, Confirm }
+    enum Page { Main, Processes, Accounts, Settings, Confirm }
 
-    static readonly Page[] Tabs = [Page.Main, Page.Accounts, Page.Settings];
+    static readonly Page[] Tabs = [Page.Main, Page.Processes, Page.Accounts, Page.Settings];
 
     const int MinColumnWidth = 62;    // abaixo disso duas colunas nao cabem lado a lado
     const int MaxColumnWidth = 110;   // no ultrawide as colunas param aqui e ficam centralizadas
     const int ColumnGap = 3;
+    const int StripWidth = 5;         // secao recolhida, com duas colunas: tira vertical (seta com 2 de folga)
     const int MaxPageWidth = 100;
     const double CellAspect = 23.0 / 12.0;  // altura/largura aproximada de uma celula do terminal
 
@@ -80,6 +91,15 @@ sealed class TuiApp(UiActions actions)
     bool _driverInstalledNow;
     bool _languageOpen;
     int _languageIndex;
+    string? _hover;   // item sob o ponteiro (HitArea.Hover)
+
+    internal string? HoverKey => _hover;
+
+    // Login no PixelLab: o token e colado aqui mesmo, num campo mascarado, e sai da memoria ao enviar.
+    bool _pixelLabEntry;
+    bool _pixelLabChecking;
+    string _pixelLabToken = "";
+    string? _pixelLabFailure;
 
     public bool Dirty { get; private set; } = true;
 
@@ -124,6 +144,7 @@ sealed class TuiApp(UiActions actions)
         {
             case Page.Settings: BuildSettings(frame, data); break;
             case Page.Accounts: BuildAccounts(frame, data); break;
+            case Page.Processes: BuildProcesses(frame, data); break;
             case Page.Confirm: BuildConfirm(frame); break;
             default: BuildMain(frame, data); break;
         }
@@ -143,7 +164,8 @@ sealed class TuiApp(UiActions actions)
 
     // Um agente oculto nao cobra pendencia.
     static int PendingAccounts(UiData data) =>
-        (S.ShowCopilot && data.Copilot.NeedsLogin ? 1 : 0) + (S.ShowClaude && data.Claude.LoggedIn == false ? 1 : 0);
+        (S.ShowCopilot && data.Copilot.NeedsLogin ? 1 : 0) + (S.ShowClaude && data.Claude.LoggedIn == false ? 1 : 0)
+        + (S.ShowPixelLab && data.PixelLab is { NeedsLogin: true } ? 1 : 0);
 
     int PendingSettings(UiData data)
     {
@@ -156,14 +178,21 @@ sealed class TuiApp(UiActions actions)
 
     void BuildMain(Frame frame, UiData data)
     {
-        var layout = PlanColumns(frame.Width, frame.Height);
+        // O topo usa a largura das colunas abertas: recolher uma secao nao estreita as abas e o menu.
+        var full = PlanColumns(frame.Width, frame.Height);
+        var layout = PlanColumns(frame.Width, frame.Height, strips: true);
         _focus = Math.Clamp(_focus, 0, layout.Count - 1);
+        // A tira nao rola: o foco (Tab, setas) fica com a coluna aberta.
+        if (layout[_focus].Strip && layout.FindIndex(c => !c.Strip) is var open and >= 0) _focus = open;
 
-        var left = layout[0].X;
-        var total = layout[^1].X + layout[^1].Width - left;
+        var left = full[0].X;
+        var total = full[^1].X + full[^1].Width - left;
 
         var y = BuildTop(frame, data, left, total, out var languageX, out var languageY);
         var bodyHeight = Math.Max(frame.Height - y, 1);
+
+        // As colunas mudam de lugar ao recolher: apaga a largura toda antes, sem limpar a tela (nao pisca).
+        for (var row = y; row < frame.Height; row++) Put(frame, row, 0, frame.Width, "");
 
         for (var i = 0; i < layout.Count; i++)
             BuildColumn(frame, data, layout[i], y, bodyHeight, focused: layout.Count > 1 && i == _focus);
@@ -180,6 +209,7 @@ sealed class TuiApp(UiActions actions)
         var tabs = new (string Label, Page Page)[]
         {
             (T("Monitoramento", "Monitoring"), Page.Main),
+            (T("Processos", "Processes"), Page.Processes),
             (T("Contas", "Accounts") + (pendingAccounts > 0 ? $" ({pendingAccounts})" : ""), Page.Accounts),
             (T("Ajustes", "Settings") + (pendingSettings > 0 ? $" ({pendingSettings})" : ""), Page.Settings),
         };
@@ -212,8 +242,8 @@ sealed class TuiApp(UiActions actions)
         var language = Languages.First(l => l.Code == S.Language).Name;
         (string Markup, Action Action, bool IsLanguage)[] buttons =
         [
-            .. (_page is Page.Accounts or Page.Settings
-                ? new (string, Action, bool)[] { (Button("↑↓", T("Navegar", "Navigate")), () => MoveSelection(1), false) }
+            .. (_page is Page.Accounts or Page.Settings or Page.Processes
+                ? new (string, Action, bool)[] { (Button("↑↓", T("Navegar", "Navigate")), () => { if (_page == Page.Processes) MoveProcSelection(1); else MoveSelection(1); }, false) }
                 : Array.Empty<(string, Action, bool)>()),
             (Button("R", T("Atualizar", "Refresh")), Refresh, false),
             ($"{Dashboard.Key("L")} [{Theme.Value} on {Theme.Selected}] {Markup.Escape(language)}  ▾ [/]", OpenLanguageList, true),
@@ -224,9 +254,10 @@ sealed class TuiApp(UiActions actions)
         var widths = buttons.Select(b => Screen.CellWidth(Markup.Remove(b.Markup))).ToList();
         var menuWidth = widths.Sum() + gap * (widths.Count - 1);
 
-        // Na mesma linha, o menu fica a direita; se nao couber, desce para a linha de baixo.
+        // Na mesma linha, o menu fica a direita; se nao couber, desce, com uma linha de respiro entre os dois
+        // (os fundos das abas e das teclas encostados pareciam um bloco so).
         var sameRow = tabWidth + 2 + menuWidth < total;
-        var y = sameRow ? 0 : 1;
+        var y = sameRow ? 0 : 2;
         var x = sameRow ? total - menuWidth - 1 : 0;
         var row = "";
         languageX = left;
@@ -250,13 +281,20 @@ sealed class TuiApp(UiActions actions)
         Put(frame, y, left + menuX, menuWidth + 1, Line(row, menuWidth + 1), erase: sameRow == false);
         y++;
 
-        // Respiro: os fundos preenchidos das abas e das temperaturas nao se encostam.
-        if (frame.Height >= 30) y++;
+        // Respiro: nenhuma linha do topo encosta na outra. Com o menu em duas linhas, o espaco ate as
+        // temperaturas e maior que o espaco entre abas e menu, para ler abas+menu como um bloco so.
+        y += sameRow || frame.Height < 16 ? 1 : 2;
 
-        var status = $"[{Theme.Clock}]{DateTime.Now:HH:mm:ss}[/]     {Dashboard.HeaderTemps(data.Hardware)}";
+        // Temperaturas (e avisos) a esquerda; o relogio na ponta direita, alinhado com o fim do menu e da divisoria.
+        var status = Dashboard.HeaderTemps(data.Hardware);
         if (_message is not null && DateTime.Now < _messageUntil) status += $"     [{Theme.Warn}]{Markup.Escape(_message)}[/]";
         else _message = null;
-        Put(frame, y++, left, total, Line(status, total));
+        var clock = $"[{Theme.Clock}]{Markup.Escape(Icons.Clock)}{DateTime.Now:HH:mm:ss}[/]";
+        var clockWidth = Screen.CellWidth(Markup.Remove(clock));
+        var room = Math.Max(total - 1 - clockWidth - 2, 1);  // um aviso longo e cortado antes de encostar no relogio
+        var leftPart = Line(status, room);
+        Put(frame, y, left, total, leftPart);
+        Put(frame, y++, left + total - 1 - clockWidth, clockWidth + 1, Line(clock, clockWidth + 1), erase: false);
 
         if (y < frame.Height)
             Put(frame, y++, left, total, Line($"[{Theme.PanelBorder}]{new string('─', Math.Max(total - 1, 1))}[/]", total));
@@ -289,13 +327,24 @@ sealed class TuiApp(UiActions actions)
         Put(frame, y + 1 + Languages.Length, x, width, Line($"[{border}]╰{new string('─', inner)}╯[/]", width));
     }
 
-    sealed record ColumnPlan(string Key, int X, int Width, List<string> Sections);
+    sealed record ColumnPlan(string Key, int X, int Width, List<string> Sections, bool Strip = false);
 
     // Pouco espaco horizontal: uma coluna so, usando toda a largura. Com espaco: uma coluna por secao,
     // de tamanhos iguais, limitadas a MaxColumnWidth e centralizadas lado a lado. Com todos os agentes
     // ocultos, a secao de IA nao existe e o hardware fica sozinho, centralizado.
     // A ultima celula de cada coluna e da barra de rolagem e fica vazia sem rolagem: a margem conta com ela.
-    static List<ColumnPlan> PlanColumns(int width, int height)
+    // Na tela principal (strips), com duas colunas, uma secao recolhida vira uma tira vertical estreita;
+    // a outra coluna ganha o espaco ate o mesmo limite de largura e o conjunto fica centralizado.
+    // A ultima celula de cada coluna e da barra de rolagem, entao a direita sempre sobra uma; a esquerda
+    // ganha uma margem igual, para a ferramenta ficar simetrica nas duas extremidades.
+    const int SideMargin = 1;
+
+    static List<ColumnPlan> PlanColumns(int width, int height, bool strips = false) =>
+        PlanColumnsInside(Math.Max(width - SideMargin, 1), height, strips)
+            .Select(c => c with { X = c.X + SideMargin })
+            .ToList();
+
+    static List<ColumnPlan> PlanColumnsInside(int width, int height, bool strips)
     {
         var columnWidth = (width - ColumnGap) / 2;
         var narrow = IsVertical(width, height) || columnWidth < MinColumnWidth;
@@ -309,6 +358,19 @@ sealed class TuiApp(UiActions actions)
         if (narrow)
             return [new ColumnPlan("all", 0, width, ["hardware", "ai"])];
 
+        if (strips && (S.HardwareCollapsed || S.AiCollapsed))
+        {
+            var open = Math.Min(width - StripWidth - ColumnGap, MaxColumnWidth);
+            var hwWidth = S.HardwareCollapsed ? StripWidth : open;
+            var aiWidth = S.AiCollapsed ? StripWidth : open;
+            var start = (width - (hwWidth + ColumnGap + aiWidth) + 1) / 2;
+            return
+            [
+                new ColumnPlan("hardware", start, hwWidth, ["hardware"], S.HardwareCollapsed),
+                new ColumnPlan("ai", start + hwWidth + ColumnGap, aiWidth, ["ai"], S.AiCollapsed),
+            ];
+        }
+
         columnWidth = Math.Min(columnWidth, MaxColumnWidth);
         var left = (width - (columnWidth * 2 + ColumnGap) + 1) / 2;
         return
@@ -320,10 +382,16 @@ sealed class TuiApp(UiActions actions)
 
     void BuildColumn(Frame frame, UiData data, ColumnPlan column, int y, int height, bool focused)
     {
+        if (column.Strip)
+        {
+            BuildStrip(frame, column, y, height, focused);
+            return;
+        }
+
         var x = column.X;
         var contentWidth = Math.Max(column.Width - 1, 10);  // a ultima celula e da barra de rolagem
         var lines = new List<string>();
-        var headers = new List<(int Line, Action Action)>();
+        var headers = new List<(int Line, Action Action, string Hover)>();
 
         foreach (var section in column.Sections)
         {
@@ -331,14 +399,14 @@ sealed class TuiApp(UiActions actions)
             var toggle = section == "hardware" ? (Action)ToggleHardware : ToggleAi;
 
             if (lines.Count > 0) lines.Add("");
-            headers.Add((lines.Count, toggle));
-            lines.Add(Line(SectionHeader(section, collapsed, contentWidth, focused), contentWidth));
+            headers.Add((lines.Count, toggle, FoldKey(section)));
+            lines.Add(Line(SectionHeader(section, collapsed, contentWidth, focused, sideways: column.Key != "all", hover: _hover == FoldKey(section)), contentWidth));
             if (collapsed) continue;
 
             lines.Add("");
             var panels = section == "hardware"
                 ? Dashboard.HardwarePanels(data.Hardware, contentWidth)
-                : Dashboard.AiPanels(data.Copilot, data.Claude, data.Auth, contentWidth);
+                : Dashboard.AiPanels(data.Copilot, data.Claude, data.Auth, contentWidth, data.PixelLab);
             for (var i = 0; i < panels.Count; i++)
             {
                 if (i > 0) lines.Add("");
@@ -357,40 +425,160 @@ sealed class TuiApp(UiActions actions)
             Put(frame, y + i, x, contentWidth, line < lines.Count ? lines[line] : "");
         }
 
-        foreach (var (line, action) in headers)
+        foreach (var (line, action, hover) in headers)
         {
             var row = line - offset;
-            if (row >= 0 && row < height) frame.Regions.Add(new HitArea(x, y + row, contentWidth, 1, action));
+            if (row >= 0 && row < height) frame.Regions.Add(new HitArea(x, y + row, contentWidth, 1, action, hover));
         }
 
-        // Barra de rolagem clicavel: acima ou abaixo do marcador sobe/desce uma pagina.
-        if (max > 0)
-        {
-            var thumbSize = Math.Max(height * height / lines.Count, 1);
-            var thumbTop = (height - thumbSize) * offset / max;
-            var thumb = Line("[white]┃[/]", 3);
-            var track = Line($"[{Theme.PanelBorder}]│[/]", 3);
-            for (var i = 0; i < height && y + i < frame.Height; i++)
-            {
-                var inThumb = i >= thumbTop && i < thumbTop + thumbSize;
-                Put(frame, y + i, x + contentWidth, 1, inThumb ? thumb : track, erase: false);
-            }
-            var key = column.Key;
-            frame.Regions.Add(new HitArea(x + contentWidth, y, 1, Math.Max(thumbTop, 0), () => Scroll(key, -height + 1)));
-            frame.Regions.Add(new HitArea(x + contentWidth, y + thumbTop + thumbSize, 1, Math.Max(height - thumbTop - thumbSize, 0), () => Scroll(key, height - 1)));
-        }
+        DrawScrollBar(frame, column.Key, x + contentWidth, y, height, lines.Count, offset);
     }
 
-    // [-] HARDWARE ───────────── 1
-    static string SectionHeader(string section, bool collapsed, int width, bool focused)
+    // Barra de rolagem, a mesma em toda a ferramenta: clicar acima ou abaixo do marcador sobe/desce uma
+    // pagina, e o marcador pode ser arrastado. Ele acende com o ponteiro em cima e durante o arrasto.
+    void DrawScrollBar(Frame frame, string key, int x, int y, int height, int content, int offset)
+    {
+        var max = Math.Max(content - height, 0);
+        if (max <= 0 || height <= 0) return;
+        var thumbSize = Math.Max(height * height / content, 1);
+        var thumbTop = (height - thumbSize) * offset / max;
+        var lit = _drag?.Key == key || _hover == ScrollKey(key);
+        var thumb = Line(lit ? $"[{Theme.Clock}]┃[/]" : "[white]┃[/]", 3);
+        var track = Line($"[{Theme.PanelBorder}]│[/]", 3);
+        for (var i = 0; i < height && y + i < frame.Height; i++)
+        {
+            var inThumb = i >= thumbTop && i < thumbTop + thumbSize;
+            Put(frame, y + i, x, 1, inThumb ? thumb : track, erase: false);
+        }
+        frame.Regions.Add(new HitArea(x, y, 1, Math.Max(thumbTop, 0), () => Scroll(key, -height + 1)));
+        frame.Regions.Add(new HitArea(x, y + thumbTop + thumbSize, 1, Math.Max(height - thumbTop - thumbSize, 0), () => Scroll(key, height - 1)));
+        frame.Regions.Add(new HitArea(x, y + thumbTop, 1, thumbSize, () => { }, ScrollKey(key)));
+        frame.ScrollBars.Add(new ScrollBarView(key, x, y, height, thumbTop, thumbSize, max));
+    }
+
+    // Barra horizontal, para conteudo mais largo que a tela: mesmo comportamento da vertical, deitada.
+    void DrawHScrollBar(Frame frame, string key, int x, int y, int width, int content, int offset)
+    {
+        var max = Math.Max(content - width, 0);
+        if (max <= 0 || width <= 0 || y < 0 || y >= frame.Height) return;
+        var thumbSize = Math.Max(width * width / content, 2);
+        var thumbLeft = (width - thumbSize) * offset / max;
+        var lit = _drag?.Key == key || _hover == ScrollKey(key);
+        var bar = $"[{Theme.PanelBorder}]{new string('─', thumbLeft)}[/]"
+                  + $"[{(lit ? Theme.Clock : "white")}]{new string('━', thumbSize)}[/]"
+                  + $"[{Theme.PanelBorder}]{new string('─', Math.Max(width - thumbLeft - thumbSize, 0))}[/]";
+        Put(frame, y, x, width, Line(bar, width + 1));
+        frame.Regions.Add(new HitArea(x, y, Math.Max(thumbLeft, 0), 1, () => Scroll(key, -width + 1)));
+        frame.Regions.Add(new HitArea(x + thumbLeft + thumbSize, y, Math.Max(width - thumbLeft - thumbSize, 0), 1, () => Scroll(key, width - 1)));
+        frame.Regions.Add(new HitArea(x + thumbLeft, y, thumbSize, 1, () => { }, ScrollKey(key)));
+        frame.ScrollBars.Add(new ScrollBarView(key, x, y, width, thumbLeft, thumbSize, max, Horizontal: true));
+    }
+
+    static string ScrollKey(string key) => "scroll:" + key;
+
+    (string Key, int Grab)? _drag;   // marcador sendo arrastado e onde ele foi pego
+
+    // true se o arrasto moveu a rolagem.
+    bool DragScroll(int pointerX, int pointerY)
+    {
+        if (_drag is not { } drag || _frame?.ScrollBars.FirstOrDefault(b => b.Key == drag.Key) is not { } bar) return false;
+        var track = bar.H - bar.ThumbSize;
+        var along = bar.Horizontal ? pointerX - bar.X : pointerY - bar.Y;
+        var top = Math.Clamp(along - drag.Grab, 0, Math.Max(track, 0));
+        var offset = track <= 0 ? 0 : (int)Math.Round((double)top * bar.Max / track);
+        if (_scroll.GetValueOrDefault(bar.Key) == offset) return false;
+        _scroll[bar.Key] = offset;
+        return true;
+    }
+
+    const int StripNameRows = 13;   // cabe "INTELIGÊNCIA…" e "ARTIFICIAL…"; nomes curtos sobram para a linha
+    const int StripRuleRows = 8;
+    // folga, seta, respiro, nome, respiro, linha, folga
+    const int StripRows = 1 + 1 + 1 + StripNameRows + 1 + StripRuleRows + 1;
+
+    static string FoldKey(string section) => "fold:" + section;
+
+    // Nome para a tira: inteiro se couber; senao, palavras inteiras + "…"; uma palavra longa demais e cortada.
+    internal static string StripName(string name)
+    {
+        if (name.Length <= StripNameRows) return name;
+        var fit = "";
+        foreach (var word in name.Split(' '))
+        {
+            var next = fit.Length == 0 ? word : fit + " " + word;
+            if (next.Length + 1 > StripNameRows) break;
+            fit = next;
+        }
+        return (fit.Length > 0 ? fit : name[..(StripNameRows - 1)]) + "…";
+    }
+
+    // Secao recolhida em tira vertical: o mesmo cabecalho "► NOME ──", girado, num bloco com fundo proprio
+    // (mais claro com o ponteiro em cima). Clicar em qualquer ponto da tira (ou a tecla 1/2) abre de novo.
+    void BuildStrip(Frame frame, ColumnPlan column, int y, int height, bool focused)
+    {
+        var section = column.Sections[0];
+        var color = section == "hardware" ? Theme.HardwareSection : Theme.AiSection;
+        var name = section == "hardware" ? "HARDWARE" : T("INTELIGÊNCIA ARTIFICIAL", "ARTIFICIAL INTELLIGENCE");
+        var rule = Theme.PanelBorder;  // a tira nao rola nem recebe foco: a linha fica sempre cinza, nas duas
+        var bg = _hover == FoldKey(section) ? Theme.FoldHover : Theme.Fold;
+        var x = column.X;
+        var w = column.Width;
+        var rows = Math.Min(height, frame.Height - y);
+        frame.Columns.Add(new ColumnView(column.Key, x, y, w, height, 1));
+
+        // Uma celula de texto centralizada, com o fundo cobrindo a largura toda da tira.
+        string Cell(string? text = null, string style = "")
+        {
+            if (text is null) return $"[on {bg}]{new string(' ', w)}[/]";
+            var left = (w - Screen.CellWidth(text)) / 2;
+            var right = Math.Max(w - left - Screen.CellWidth(text), 0);
+            return $"[on {bg}]{new string(' ', left)}[/][{style} on {bg}]{Markup.Escape(text)}[/][on {bg}]{new string(' ', right)}[/]";
+        }
+
+        // Mesmas medidas em todas as tiras: o nome tem uma area fixa (completada com vazio, ou cortada com "…"),
+        // e a linha comeca e termina na mesma altura. Sem altura para tudo, fica so a seta e a linha.
+        var showName = rows >= StripRows;
+        var lines = new List<string> { Cell(), Cell(FoldArrow(collapsed: true, sideways: true), $"bold {color}"), Cell() };
+        if (showName)
+        {
+            var shown = StripName(name).PadRight(StripNameRows);
+            foreach (var c in shown)
+                lines.Add(c == ' ' ? Cell() : Cell(c.ToString(), $"bold {color}"));
+            lines.Add(Cell());
+        }
+        var ruleRows = showName ? StripRuleRows : Math.Min(StripRuleRows, rows - 4);
+        for (var i = 0; i < ruleRows; i++) lines.Add(Cell("│", rule));
+        lines.Add(Cell());
+
+        rows = Math.Min(rows, lines.Count);
+        for (var i = 0; i < rows; i++)
+            Put(frame, y + i, x, w, Line(lines[i], w));
+
+        frame.Regions.Add(new HitArea(x, y, w, rows, section == "hardware" ? ToggleHardware : ToggleAi, FoldKey(section)));
+    }
+
+    // Convencao fixa por layout. Lado a lado (secoes viram tiras): ► abre e ◄ esconde. Uma coluna so
+    // (secoes empilhadas): ▼ abre e ▲ recolhe.
+    // As quatro setas sao do CP437 (o conjunto do console do DOS): toda fonte de terminal tem as quatro, com o
+    // mesmo desenho e largura 1. Misturar blocos (▸ e ◂, p.ex.) faz o terminal buscar uma delas em outra fonte.
+    static string FoldArrow(bool collapsed, bool sideways)
+    {
+        var unicode = AnsiConsole.Profile.Capabilities.Unicode;
+        if (!sideways) return collapsed ? (unicode ? "▼" : "v") : (unicode ? "▲" : "^");
+        return collapsed ? (unicode ? "►" : ">") : (unicode ? "◄" : "<");
+    }
+
+    // Barra com fundo proprio e folga nas pontas: " ▲  HARDWARE ────── ". Com o ponteiro em cima, clareia.
+    static string SectionHeader(string section, bool collapsed, int width, bool focused, bool sideways = false, bool hover = false)
     {
         var color = section == "hardware" ? Theme.HardwareSection : Theme.AiSection;
         var name = section == "hardware" ? "HARDWARE" : T("INTELIGÊNCIA ARTIFICIAL", "ARTIFICIAL INTELLIGENCE");
-        var key = section == "hardware" ? "1" : "2";
-        var mark = collapsed ? "+" : "-";
-        var fill = Math.Max(width - Screen.CellWidth($"[{mark}] {name}  {key}") - 3, 1);
+        var mark = FoldArrow(collapsed, sideways);
         var rule = focused ? color : Theme.PanelBorder;
-        return $"[{Theme.Unit}][[[/][bold {color}]{mark}[/][{Theme.Unit}]]][/] [bold {color}]{Markup.Escape(name)}[/] [{rule}]{new string('─', fill)}[/] [{Theme.Unit}]{key}[/]";
+        var bg = hover ? Theme.FoldHover : Theme.Fold;
+        var fill = Math.Max(width - Screen.CellWidth($" {mark}  {name} ") - 1, 1);
+        return $"[on {bg}] [/][bold {color} on {bg}]{mark}[/][on {bg}]  [/][bold {color} on {bg}]{Markup.Escape(name)}[/][on {bg}] [/]"
+            + $"[{rule} on {bg}]{new string('─', fill)}[/][on {bg}] [/]";
     }
 
     // ------------------------------------------------------------ Telas extras
@@ -525,6 +713,7 @@ sealed class TuiApp(UiActions actions)
 
         Agent(ref y, T("Painel do Copilot", "Copilot panel"), S.ShowCopilot, v => S.ShowCopilot = v);
         Agent(ref y, T("Painel do Claude", "Claude panel"), S.ShowClaude, v => S.ShowClaude = v);
+        Agent(ref y, T("Painel do PixelLab", "PixelLab panel"), S.ShowPixelLab, v => S.ShowPixelLab = v);
 
         AddMachineRows(frame, ref y, x, w, data);
         AddUpdateRow(frame, ref y, x, w, data);
@@ -690,9 +879,75 @@ sealed class TuiApp(UiActions actions)
             claudeAction is null ? null : data.Claude.LoggedIn == true ? ConfirmLogoutClaude : LoginClaude,
             data.Claude.LoggedIn is null && data.Claude.AccountChecked ? [T("Instale o Claude Code e reabra o app: https://claude.com/claude-code", "Install Claude Code and reopen the app: https://claude.com/claude-code")] : null);
 
+        if (data.PixelLab is { } pixelLab) PixelLabAccount(frame, ref y, x, w, pixelLab);
+
         _selected = _items.Count == 0 ? 0 : Math.Clamp(_selected, 0, _items.Count - 1);
 
         if (_languageOpen) BuildLanguageList(frame, languageX, languageY + 1);
+    }
+
+    // Mesmo formato do GitHub: linha da conta e, durante o login, os passos numerados logo abaixo.
+    void PixelLabAccount(Frame frame, ref int y, int x, int w, PixelLabState state)
+    {
+        var ok = !state.NeedsLogin && state.Snapshot is not null;
+        var status = _signingOut == "pixellab" ? T("Saindo...", "Signing out...")
+            : _pixelLabChecking ? T("Validando...", "Validating...")
+            : _pixelLabEntry ? T("Entrando...", "Signing in...")
+            : ok ? Dashboard.PixelLabPlan(state.Snapshot!) ?? T("Conectado", "Connected")
+            : state.NeedsLogin ? T("Não conectado", "Not connected")
+            : state.Error is not null ? T("Indisponível", "Unavailable")
+            : T("Verificando...", "Checking...");
+        var actionName = _signingOut is not null || _pixelLabEntry ? null
+            : ok ? T("Sair", "Sign out")
+            : state.NeedsLogin ? T("Entrar", "Sign in")
+            : null;
+        string[]? details = PixelLabCredential.FromEnvironment && ok
+            ? [T($"O token vem da variável {PixelLabCredential.EnvVar}.", $"The token comes from the {PixelLabCredential.EnvVar} variable.")]
+            : !ok && !state.NeedsLogin && state.Error is { } error ? [error]
+            : null;
+        AddStatusRow(frame, ref y, x, w, 22, "PixelLab", ok, status, actionName,
+            actionName is null ? null : ok ? ConfirmLogoutPixelLab : StartPixelLabLogin, details);
+
+        var steps = PixelLabSteps(state, w - 2);
+        if (steps.Count == 0) return;
+        y--;
+        foreach (var step in steps)
+        {
+            if (y >= frame.Height) break;
+            Put(frame, y++, x + 2, w - 2, Line(step, w - 2));
+        }
+        y++;
+    }
+
+    List<string> PixelLabSteps(PixelLabState state, int width)
+    {
+        if (_pixelLabChecking)
+            return [$"[{Theme.Warn}]{T("validando o token no PixelLab...", "validating the token with PixelLab...")}[/]"];
+
+        if (_pixelLabEntry)
+        {
+            // O campo mostra so pontos e a quantidade de caracteres: da para conferir a colagem sem expor o token.
+            var field = _pixelLabToken.Length == 0
+                ? $"[{Theme.Unit} on {Theme.Selected}] {Pad(T("cole o token aqui", "paste the token here"), 24)} [/]"
+                : $"[bold {Theme.Value} on {Theme.Selected}] {Pad(new string('•', Math.Min(_pixelLabToken.Length, 24)), 24)} [/] [{Theme.Unit}]{_pixelLabToken.Length} {T("caracteres", "characters")}[/]";
+            var lines = new List<string>
+            {
+                $"[bold]1.[/] [{Theme.Label}]{T("Acesse", "Open")}[/] [bold {Theme.Input} underline]{PixelLabUsage.AccountUrl}[/] [{Theme.Unit}]({T("aberto no navegador", "opened in the browser")})[/]",
+                $"[bold]2.[/] [{Theme.Label}]{T("Copie o token da API e cole", "Copy the API token and paste it")}:[/] {field}",
+                $"[bold]3.[/] {Dashboard.Key("Enter")} [{Theme.Label}]{T("confirma", "confirms")}[/]   {Dashboard.Key("Esc")} [{Theme.Label}]{T("cancela", "cancels")}[/]   [{Theme.Unit}]{T("Ctrl+V ou botão direito cola", "Ctrl+V or right-click pastes")}[/]",
+            };
+            if (_pixelLabFailure is { } failure)
+                lines.Add($"[bold {Theme.Bad}]{T("Falha no login", "Sign-in failed")}:[/] {Markup.Escape(failure)}");
+            return lines;
+        }
+
+        if (_pixelLabFailure is { } lastFailure)
+            return [$"[bold {Theme.Bad}]{T("Falha no login", "Sign-in failed")}:[/] {Markup.Escape(lastFailure)}"];
+
+        // "Nao conectado" ja aparece na linha da conta; aqui so o que for novidade, como token recusado.
+        return state.NeedsLogin && state.Error is { } err && err != PixelLabUsage.NotConnectedMessage
+            ? [$"[{Theme.Warn}]{Markup.Escape(err)}[/]"]
+            : [];
     }
 
     void BuildConfirm(Frame frame)
@@ -805,6 +1060,98 @@ sealed class TuiApp(UiActions actions)
             actions.LoginGitHub);
     }
 
+    void StartPixelLabLogin()
+    {
+        _pixelLabEntry = true;
+        _pixelLabToken = "";
+        _pixelLabFailure = null;
+        actions.OpenPixelLabAccount?.Invoke();
+        Dirty = true;
+    }
+
+    void CancelPixelLabLogin()
+    {
+        _pixelLabEntry = false;
+        _pixelLabToken = "";
+        _pixelLabFailure = null;
+        ClearRequested = true;
+        Dirty = true;
+    }
+
+    void SubmitPixelLabToken()
+    {
+        var token = PixelLabUsage.CleanToken(_pixelLabToken);
+        _pixelLabToken = "";
+        if (token.Length == 0)
+        {
+            _pixelLabFailure = T("cole o token antes de confirmar", "paste the token before confirming");
+            Dirty = true;
+            return;
+        }
+
+        _pixelLabChecking = true;
+        _pixelLabFailure = null;
+        Dirty = true;
+        if (actions.SavePixelLabToken is null)
+        {
+            _pixelLabChecking = false;
+            return;
+        }
+        actions.SavePixelLabToken(token, failure =>
+        {
+            _pixelLabChecking = false;
+            _pixelLabFailure = failure;
+            if (failure is null)
+            {
+                _pixelLabEntry = false;
+                ClearRequested = true;
+                Say(T("Conectado ao PixelLab.", "Connected to PixelLab."));
+            }
+            Dirty = true;
+        });
+    }
+
+    // Teclas do campo do token: texto e colagem entram no campo; Enter envia; Esc cancela.
+    void HandlePixelLabKey(KeyInput input)
+    {
+        switch (input.Key)
+        {
+            case ConsoleKey.Escape: CancelPixelLabLogin(); return;
+            case ConsoleKey.Enter: SubmitPixelLabToken(); return;
+            case ConsoleKey.Backspace or ConsoleKey.Delete when input.Ctrl:  // o token nao tem palavras: limpa tudo
+                _pixelLabToken = "";
+                Dirty = true;
+                return;
+            case ConsoleKey.Backspace:
+                if (_pixelLabToken.Length > 0) _pixelLabToken = _pixelLabToken[..^1];
+                Dirty = true;
+                return;
+            case ConsoleKey.V when input.Char == '':
+                if (ClipboardText.Read() is { } pasted) AddPixelLabText(pasted);
+                return;
+        }
+        if (input.Char >= ' ' && input.Char != '') AddPixelLabText(input.Char.ToString());
+    }
+
+    void AddPixelLabText(string text)
+    {
+        _pixelLabToken += new string(text.Where(ch => !char.IsControl(ch)).ToArray());
+        if (_pixelLabToken.Length > 512) _pixelLabToken = _pixelLabToken[..512];  // ninguem cola um token desse tamanho
+        _pixelLabFailure = null;
+        Dirty = true;
+    }
+
+    void ConfirmLogoutPixelLab() => Confirm(
+        [
+            T("Remove o token do PixelLab guardado neste PC (Gerenciador de Credenciais do Windows).", "Removes the PixelLab token stored on this PC (Windows Credential Manager)."),
+            T("O token continua válido no PixelLab; para invalidá-lo, gere um novo na sua conta. Outras ferramentas, como o MCP do Claude Code, têm a própria cópia e não são afetadas.", "The token stays valid at PixelLab; to invalidate it, generate a new one in your account. Other tools, such as the Claude Code MCP, keep their own copy and are not affected."),
+        ],
+        () =>
+        {
+            if (actions.LogoutPixelLab is { } logout)
+                Logout("pixellab", done => logout(failure => { _pixelLabFailure = null; done(failure); }), T("Saiu do PixelLab.", "Signed out of PixelLab."));
+        });
+
     void InstallService() => ServiceAction(actions.InstallService, T("Serviço pronto.", "Service ready."));
 
     void ConfirmRemoveService() => Confirm(
@@ -912,12 +1259,20 @@ sealed class TuiApp(UiActions actions)
 
     void Open(Page page)
     {
+        if (page != Page.Accounts && page != Page.Confirm && _pixelLabEntry && !_pixelLabChecking)
+        {
+            _pixelLabEntry = false;
+            _pixelLabToken = "";
+        }
         ClearRequested = true;
         _page = page;
         _selected = 0;
         _languageOpen = false;
         Dirty = true;
         if (page == Page.Accounts) actions.CheckClaude();
+        // So le os processos com a aba aberta (a confirmacao do encerramento conta como parte dela).
+        actions.WatchProcesses?.Invoke(page == Page.Processes || (page == Page.Confirm && _confirmReturn == Page.Processes));
+        if (page == Page.Processes) _procSearching = false;
     }
 
     void Back()
@@ -952,6 +1307,21 @@ sealed class TuiApp(UiActions actions)
     {
         switch (input)
         {
+            case MouseInput { Click: true } click when _frame?.ScrollBars.FirstOrDefault(b => b.Horizontal
+                    ? click.Y == b.Y && click.X >= b.X + b.ThumbTop && click.X < b.X + b.ThumbTop + b.ThumbSize
+                    : click.X == b.X && click.Y >= b.Y + b.ThumbTop && click.Y < b.Y + b.ThumbTop + b.ThumbSize) is { } grabbed:
+                _drag = (grabbed.Key, grabbed.Horizontal ? click.X - grabbed.X - grabbed.ThumbTop : click.Y - grabbed.Y - grabbed.ThumbTop);
+                Dirty = true;
+                break;
+
+            case MouseInput { Move: true, Held: true } dragging when _drag is not null:
+                if (DragScroll(dragging.X, dragging.Y)) Dirty = true;
+                break;
+
+            case MouseInput { Horizontal: true, Wheel: not 0 } side:
+                if (_frame?.ScrollBars.FirstOrDefault(b => b.Horizontal) is { } hbar) Scroll(hbar.Key, -side.Wheel * 4);
+                break;
+
             case MouseInput { Click: true } click:
                 var region = _frame?.Regions.LastOrDefault(r =>
                     click.X >= r.X && click.X < r.X + r.W && click.Y >= r.Y && click.Y < r.Y + r.H);
@@ -959,6 +1329,22 @@ sealed class TuiApp(UiActions actions)
                 {
                     Dirty = true;
                     region.Action();
+                }
+                break;
+
+            case MouseInput { Move: true } move:
+                if (_drag is not null)  // botao solto: fim do arrasto
+                {
+                    _drag = null;
+                    Dirty = true;
+                }
+                // So redesenha quando o ponteiro entra ou sai de um item com hover.
+                var over = _frame?.Regions.LastOrDefault(r =>
+                    move.X >= r.X && move.X < r.X + r.W && move.Y >= r.Y && move.Y < r.Y + r.H)?.Hover;
+                if (over != _hover)
+                {
+                    _hover = over;
+                    Dirty = true;
                 }
                 break;
 
@@ -970,6 +1356,14 @@ sealed class TuiApp(UiActions actions)
 
             case KeyInput key when _languageOpen:
                 HandleLanguageKey(key);
+                break;
+
+            case KeyInput key when _pixelLabEntry && !_pixelLabChecking && _page == Page.Accounts:
+                HandlePixelLabKey(key);
+                break;
+
+            case KeyInput key when _page == Page.Processes:
+                if (!HandleProcessKey(key)) HandlePageKey(key);
                 break;
 
             case KeyInput key:
@@ -1006,6 +1400,7 @@ sealed class TuiApp(UiActions actions)
             case ConsoleKey.RightArrow: MoveTab(1); break;
             case ConsoleKey.A: Open(Page.Accounts); break;
             case ConsoleKey.S: Open(Page.Settings); break;
+            case ConsoleKey.P: Open(Page.Processes); break;
             case ConsoleKey.L: ToggleLanguage(); break;
             case ConsoleKey.D1 or ConsoleKey.NumPad1: ToggleHardware(); break;
             case ConsoleKey.D2 or ConsoleKey.NumPad2: ToggleAi(); break;
@@ -1031,6 +1426,10 @@ sealed class TuiApp(UiActions actions)
             case ConsoleKey.RightArrow when _page != Page.Confirm: MoveTab(1); break;
             case ConsoleKey.R when _page != Page.Confirm: Refresh(); break;
             case ConsoleKey.S when _page == Page.Accounts: Open(Page.Settings); break;
+            case ConsoleKey.S when _page == Page.Processes: Open(Page.Settings); break;
+            case ConsoleKey.A when _page == Page.Processes: Open(Page.Accounts); break;
+            case ConsoleKey.P when _page is Page.Accounts or Page.Settings: Open(Page.Processes); break;
+            case ConsoleKey.P when _page == Page.Processes: Back(); break;
             case ConsoleKey.A when _page == Page.Settings: Open(Page.Accounts); break;
             case ConsoleKey.UpArrow: MoveSelection(-1); break;
             case ConsoleKey.DownArrow or ConsoleKey.Tab: MoveSelection(1); break;

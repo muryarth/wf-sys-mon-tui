@@ -1,15 +1,15 @@
 # wf-sys-mon-tui
 
-**Workflow System Monitor** — monitor de sistema e de uso do GitHub Copilot e do Claude em modo texto (TUI) para o terminal do Windows.
+**Workflow System Monitor** — monitor de sistema e de uso do GitHub Copilot, do Claude e do PixelLab em modo texto (TUI) para o terminal do Windows.
 
 ![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)
 ![C#](https://img.shields.io/badge/C%23-13-239120?logo=csharp)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Mostra em tempo real os sensores do computador (CPU, memória, GPU, placa-mãe e discos) e, no mesmo painel, quanto dos seus planos do GitHub Copilot e do Claude já foi consumido, em tokens e US$.
+Mostra em tempo real os sensores do computador (CPU, memória, GPU, placa-mãe e discos) e, no mesmo painel, quanto dos seus planos do GitHub Copilot, do Claude e do PixelLab já foi consumido, em tokens, gerações e US$.
 
-> **Projeto independente.** Não é oficial nem afiliado ao GitHub, à Microsoft ou à Anthropic. GitHub Copilot e Claude são marcas de seus respectivos donos.
+> **Projeto independente.** Não é oficial nem afiliado ao GitHub, à Microsoft, à Anthropic ou ao PixelLab. GitHub Copilot, Claude e PixelLab são marcas de seus respectivos donos.
 
 ## Sumário
 
@@ -21,6 +21,8 @@ Mostra em tempo real os sensores do computador (CPU, memória, GPU, placa-mãe e
 - [Serviço de sensores](#serviço-de-sensores)
 - [Painel do GitHub Copilot](#painel-do-github-copilot)
 - [Painel do Claude](#painel-do-claude)
+- [Painel do PixelLab](#painel-do-pixellab)
+- [Processos](#processos)
 - [Compilação manual](#compilação-manual)
 - [Estrutura do projeto](#estrutura-do-projeto)
 - [Solução de problemas](#solução-de-problemas)
@@ -54,13 +56,24 @@ As temperaturas gerais do CPU e da GPU também ficam no topo da tela. Os valores
 - Cota de 5 horas e de 7 dias do plano, com horário de renovação, idade do dado e estimativa de tokens restantes.
 - Tokens e custo estimado em US$ acumulados no mês pelo Claude Code neste PC, por modelo.
 
+**PixelLab**
+
+- Plano, gerações usadas e restantes do plano e créditos avulsos em US$.
+- Login dentro da própria TUI, colando o token da API; o token fica no Gerenciador de Credenciais do Windows.
+
+**Processos**
+
+- Gerenciador de tarefas na aba **Processos**: PID, nome, memória, CPU e GPU de cada processo, com processos de mesmo nome empilhados em grupos e os maiores consumos de cada recurso em destaque.
+- Busca por PID ou nome, ordenação por qualquer coluna e cor de gravidade em cada consumo.
+- Caixinhas para marcar vários processos e encerrá-los de uma vez, com confirmação e proteção dos processos essenciais do Windows.
+
 **Interface**
 
-- Seções separadas de **Hardware** e **Inteligência Artificial**, que podem ser recolhidas; o cabeçalho continua visível para abrir de novo.
+- Seções separadas de **Hardware** e **Inteligência Artificial**, que podem ser recolhidas; o cabeçalho continua visível para abrir de novo. Com as duas colunas lado a lado, a seção recolhida vira uma tira vertical estreita, com o nome de lado, e a outra coluna ganha o espaço.
 - Layout responsivo: com pouco espaço horizontal, uma coluna só, usando toda a largura; com espaço, uma coluna por seção, de tamanhos iguais, limitadas a 110 caracteres e centralizadas.
-- Rolagem independente por coluna, com barra de rolagem, quando falta espaço na tela.
+- Rolagem independente por coluna, com barra de rolagem que pode ser arrastada com o mouse, quando falta espaço na tela.
 - Menu clicável, com atalho de teclado para cada ação.
-- Abas **Monitoramento**, **Contas** e **Ajustes**. Inglês (padrão) e português (Brasil), escolhidos no seletor do menu ou alternados com `L`.
+- Abas **Monitoramento**, **Processos**, **Contas** e **Ajustes**. Inglês (padrão) e português (Brasil), escolhidos no seletor do menu ou alternados com `L`.
 - Ícones em ASCII em cada painel, que podem ser desligados em Ajustes.
 - "Em uso", "Disponível" e "Total" lado a lado para RAM, VRAM e discos, com a cor do uso seguindo o alerta da barra.
 
@@ -140,7 +153,8 @@ A TUI abre no próprio terminal, como usuário comum e sem pedir permissão, por
 |---|---|
 | `1` / `2` | Recolher ou abrir a seção Hardware / IA |
 | `R` | Atualizar os dados de IA agora: consulta o Copilot e relê a cota, os logs e o plano do Claude. A cota do Claude só muda quando o Claude Code a envia, ao responder |
-| `←` `→` | Trocar entre as abas Monitoramento, Contas e Ajustes |
+| `←` `→` | Trocar entre as abas Monitoramento, Processos, Contas e Ajustes |
+| `P` | Abrir a aba Processos |
 | `A` | Abrir a aba Contas |
 | `S` | Abrir a aba Ajustes |
 | `L` | Alternar entre português e inglês |
@@ -158,12 +172,13 @@ Na primeira abertura, se faltar algo, a aba com a pendência abre sozinha. Use `
 |---|---|
 | GitHub Copilot | Faz o login no navegador, com um código de uso único. Se o GitHub CLI não estiver instalado, pede confirmação antes de instalar. Sair remove o login do GitHub CLI neste PC, o que também afeta outras ferramentas que usam o `gh`; o token não é revogado no GitHub. |
 | Claude Code | Abre o login do próprio Claude Code em outra janela e detecta quando ele termina. Sair usa `claude auth logout` e interrompe as sessões abertas até um novo login. |
+| PixelLab | Abre a página da conta no navegador e mostra os passos na tela: copie o token da API e cole no campo (Ctrl+V ou botão direito), que mostra só pontos e a quantidade de caracteres. O token é conferido no PixelLab antes de ser guardado. Sair apaga o token deste PC; ele continua válido no PixelLab até você gerar outro. |
 
 ### Ajustes
 
 Cada ajuste mostra todas as opções lado a lado, com a atual em destaque. Clique em uma opção para escolher, ou use `↑` `↓` para ir até o ajuste e `Enter` para passar à próxima opção.
 
-Os painéis do Copilot e do Claude podem ser mostrados ou ocultados um a um. Com os dois ocultos, a seção de IA some e o hardware fica sozinho, centralizado. Um painel oculto não cobra pendências, mas seus dados continuam sendo atualizados em segundo plano.
+Os painéis do Copilot, do Claude e do PixelLab podem ser mostrados ou ocultados um a um. Com todos ocultos, a seção de IA some e o hardware fica sozinho, centralizado. Um painel oculto não cobra pendências, mas seus dados continuam sendo atualizados em segundo plano.
 
 A mesma aba mostra o que está instalado na máquina:
 
@@ -270,6 +285,70 @@ O painel não usa credenciais. As únicas consultas de rede são as páginas pú
 
 Se você já tiver outra status line, o `-Install` a mantém e a cota não aparece na TUI.
 
+## Painel do PixelLab
+
+O saldo vem da API oficial (`GET https://api.pixellab.ai/v2/balance`), com o token da API da sua conta. A consulta é feita a cada 2 minutos, porque o saldo só muda quando você gera algo; `R` atualiza na hora.
+
+| Dado | Origem |
+|---|---|
+| Plano | `subscription.plan` (ou `status`, como trial) |
+| Gerações usadas e restantes | `subscription.total` e `subscription.generations` |
+| Créditos | `credits.usd` |
+
+**Onde fica o token**
+
+- No [Gerenciador de Credenciais do Windows](https://support.microsoft.com/windows/accessing-credential-manager-1b5c916a-6a16-889f-8581-fc16e8165ac0) (credencial genérica `wf-sys-mon:pixellab`), o mesmo cofre usado pelo GitHub CLI. Fica cifrado com o seu login do Windows e só a sua conta, neste PC, consegue lê-lo; ele não vai para o perfil itinerante nem para arquivos do app.
+- Se a variável de ambiente `PIXELLAB_SECRET` existir (a mesma usada pelo `pixellab-mcp`), ela tem prioridade, e para sair é preciso removê-la.
+
+**Limites**
+
+- A API não informa a data de renovação do plano nem o histórico de uso.
+- As gerações bônus diárias não entram no saldo da API e não aparecem no painel.
+
+## Processos
+
+A aba **Processos**, ao lado de Monitoramento, lista todos os processos do PC e se atualiza a cada 2 segundos. A leitura só acontece com a aba aberta.
+
+| Coluna | Origem |
+|---|---|
+| PID e nome | `NtQuerySystemInformation`, a mesma fonte do Gerenciador de Tarefas; lê todos os processos, inclusive os do sistema, sem precisar de administrador |
+| Memória | Conjunto de trabalho privado, o mesmo número da coluna "Memória" do Gerenciador de Tarefas, e ao lado a % que ele representa da RAM total |
+| CPU | Tempo de processador entre duas leituras, em % da máquina inteira (todos os núcleos) |
+| GPU | Contadores `GPU Engine` do Windows; vale o motor mais ocupado do processo (3D, cópia, vídeo...), como no Gerenciador de Tarefas. Sem os contadores, a coluna mostra `—` |
+
+Processos com o mesmo nome ficam empilhados num grupo, como no Gerenciador de Tarefas: `▼ chrome (20)`, com a soma dos consumos e um travessão no lugar do PID. O clique (ou `Enter`) abre o grupo (`▼`; aberto, a seta vira `▲` para recolher) e mostra cada processo em árvore, com o PID; a caixinha do grupo marca todos eles. Durante uma busca, os grupos ficam abertos.
+
+Sem busca, a seção **Maiores consumos** mostra, acima da lista, o processo que mais usa memória, CPU e GPU, um por linha, com a célula do recurso em destaque. Ela seleciona, marca e encerra como a lista.
+
+| Tecla | Ação |
+|---|---|
+| `/` ou `F` | Buscar por nome (parte do nome) ou PID (começo do número). `Enter` fecha o campo; `Esc` limpa a busca |
+| `Ctrl+Backspace` / `Ctrl+Delete` | Apagar a última palavra da busca / a busca inteira |
+| `1` a `5` | Ordenar por PID, nome, memória, CPU ou GPU; a mesma tecla de novo inverte. O clique no cabeçalho faz o mesmo |
+| `Enter` | Abrir ou fechar o grupo selecionado |
+| `U` | Desmarcar todos os processos |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End` | Mover a seleção |
+| `Shift+←` `Shift+→` | Rolar a tabela para o lado, quando a tela é estreita demais para ela (também com a barra horizontal, `Shift+roda` ou a roda inclinada do mouse) |
+| Clique na linha | Selecionar o processo e marcar ou desmarcar a caixinha dele |
+| `Espaço` | Marcar ou desmarcar o processo selecionado. Com uma busca ativa, a caixinha do cabeçalho marca tudo o que ela mostra; sem busca, a caixinha não aparece, para não marcar o PC inteiro |
+| `X` (ou `Del`) | Encerrar os processos marcados ou, sem nenhum marcado, o selecionado. Sempre pede confirmação |
+
+**Gravidade**
+
+Cada coluna tem a sua cor (memória em roxo, CPU em azul e GPU em verde, as mesmas dos painéis de hardware), com as unidades apagadas, os nomes sem o `.exe` e o que está zerado quase sumindo no fundo. A partir de moderado, a cor da gravidade toma o lugar da cor da coluna, e uma marca na borda da linha avisa.
+
+| Nível | CPU | GPU | Memória (da RAM total) |
+|---|---|---|---|
+| Moderado (amarelo) | 10% | 15% | 4% |
+| Alto (laranja) | 25% | 40% | 10% |
+| Crítico (vermelho) | 50% | 70% | 25% |
+
+**Encerramento**
+
+- Processos essenciais do Windows (System, csrss, wininit, winlogon, services, lsass, dwm e outros) e o próprio monitor ficam fora do lote, com aviso na confirmação.
+- Antes de encerrar, o nome do processo é conferido de novo: se o PID já foi reaproveitado por outro programa, ele não é tocado.
+- Processos de outro usuário ou de serviços podem exigir que o monitor rode como administrador; a mensagem de erro avisa quando for o caso.
+
 ## Compilação manual
 
 Com o [.NET 10 SDK](https://dotnet.microsoft.com/download) instalado:
@@ -331,6 +410,12 @@ src/
   JsonlTail.cs      leitura incremental de arquivos JSONL
   GitHubAuth.cs     login no GitHub dentro da TUI (via GitHub CLI)
   ClaudeUsage.cs    leitura da cota e soma dos tokens do mês do Claude
+  PixelLabUsage.cs  saldo da conta do PixelLab (gerações e créditos)
+  PixelLabCredential.cs  token do PixelLab no Gerenciador de Credenciais do Windows
+  ProcessMonitor.cs  lista de processos com CPU, memória e GPU, para a aba Processos
+  ProcessKiller.cs  encerramento dos processos marcados
+  TuiApp.Processes.cs  aba Processos: busca, ordenação, gravidade e seleção múltipla
+  ClipboardText.cs  leitura da área de transferência para colar o token
   ClaudePricing.cs  busca dos preços de lista da API e estimativa de custo do Claude
   PlanPrices.cs     busca dos preços mensais dos planos Claude e Copilot
   SensorDisplay.cs  média dos sensores e animação das barras

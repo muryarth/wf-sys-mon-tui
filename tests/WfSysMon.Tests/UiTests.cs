@@ -6,7 +6,7 @@ using Xunit;
 using static SensorFakes;
 
 // Desenha o TUI inteiro em cada tamanho e clica/rola de verdade pela logica de entrada.
-public class UiTests
+public partial class UiTests
 {
     readonly CheckList _checks = new();
     void Check(string name, bool ok, string detail = "")
@@ -156,7 +156,7 @@ public class UiTests
         var half = a1.Build(Data(), 143, 58);
         Check("meia tela: colunas iguais", half.Columns.Count == 2 && half.Columns[0].W == half.Columns[1].W, $"{half.Columns[0].W}");
         var vert = a1.Build(Data(), 90, 81);
-        Check("vertical: coluna unica usa toda a largura", vert.Columns.Count == 1 && vert.Columns[0].X == 0 && vert.Columns[0].W == 90);
+        Check("vertical: coluna unica usa toda a largura, com uma celula de margem de cada lado", vert.Columns.Count == 1 && vert.Columns[0].X == 1 && vert.Columns[0].W == 89, $"x={vert.Columns[0].X} w={vert.Columns[0].W}");
         Check("IsVertical", TuiApp.IsVertical(90, 81) && !TuiApp.IsVertical(286, 58) && !TuiApp.IsVertical(143, 58));
         var linhaDaBarra = Dump(vert).Split('\n').First(l => l.Contains("Total load") || l.Contains("Uso total"));
         Check("coluna unica: barra estica", linhaDaBarra.Count(c => c is '\u2501' or '\u2500' or '\u2578') >= 60, linhaDaBarra.Trim());
@@ -165,6 +165,7 @@ public class UiTests
         var topo = Dump(uw).Split('\n');
         Check("abas e menu na primeira linha", topo[0].Contains("Monitoramento") && topo[0].Contains("Contas") && topo[0].Contains("Atualizar") && topo[0].Contains("Sair"), topo[0].Trim());
         Check("linha propria para horario, CPU e GPU", topo[2].Contains("CPU") && topo[2].Contains("GPU") && !topo[2].Contains("Atualizar"));
+        Check("temperaturas a esquerda e relogio com icone na ponta direita", topo[2].TrimStart().StartsWith("CPU") && System.Text.RegularExpressions.Regex.IsMatch(topo[2].TrimEnd(), "◷ \\d\\d:\\d\\d:\\d\\d$") && topo[2].TrimEnd().Length == topo[3].TrimEnd().Length, topo[2].TrimEnd());
         var topoV = Dump(vert).Split('\n');
         Check("vertical: menu cabe", string.Join(" ", topoV.Take(3)).Contains("Sair"), topoV[0].Trim());
 
@@ -176,15 +177,50 @@ public class UiTests
         a2.Handle(new MouseInput(hc.X + 3, hc.Y, true, 0));
         Check("clique no titulo recolhe Hardware", settings.HardwareCollapsed);
         f = a2.Build(Data(), 286, 58);
-        Check("recolhido: cabecalho continua visivel", Dump(f).Contains("[+] HARDWARE") && !Dump(f).Contains("Temperatura") && f.Columns[0].ContentHeight == 1);
-        Check("recolhido: colunas nao mudam de tamanho", f.Columns.Count == 2 && f.Columns[0].W == 110);
-        hc = Head(f, f.Columns[0]);
-        a2.Handle(new MouseInput(hc.X + 3, hc.Y, true, 0));
-        Check("clique de novo expande", !settings.HardwareCollapsed);
-        a2.Handle(new KeyInput(ConsoleKey.D1, '1')); a2.Handle(new KeyInput(ConsoleKey.D2, '2'));
+        var tira = Dump(f).Split('\n').Select(l => l.PadRight(300)).ToArray();
+        var c0 = f.Columns[0];
+        Check("recolhido com duas colunas: vira tira vertical", c0.W == 5 && !Dump(f).Contains("Temperatura") && tira[c0.Y + 1].Substring(c0.X, 5).Trim() == "►", $"w={c0.W}");
+        Check("tira: nome de lado, uma letra por linha", string.Concat(Enumerable.Range(c0.Y + 3, 8).Select(r => tira[r].Substring(c0.X, 5).Trim())) == "HARDWARE");
+        Check("tira: compacta, a linha termina na altura padrao e sem numero", tira[c0.Y + 24].Substring(c0.X, 5).Trim() == "│" && tira[c0.Y + 25].Substring(c0.X, 5).Trim() == "" && !string.Join("", tira.Skip(c0.Y).Take(30).Select(l => l.Substring(c0.X, 5))).Contains('1'));
+        Check("tira: a outra coluna ganha o espaco ate o limite e o conjunto fica centralizado",
+            f.Columns[1].W == 110 && Math.Abs(c0.X - (286 - (5 + 3 + 110)) / 2) <= 1, $"x={c0.X} w={f.Columns[1].W}");
+        Check("tira: o topo continua com a largura toda", tira[0].Contains("Monitoramento") && tira[0].Contains("Sair"));
+        Check("lado a lado: aberta mostra seta para a esquerda (esconder)", Dump(f).Contains("◄  INTELIG"));
+        a2.Handle(new MouseInput(c0.X + 2, c0.Y + 10, false, 0));
+        Check("ponteiro sobre a tira ativa o hover", a2.HoverKey == "fold:hardware" && a2.Dirty);
+        var comHover = a2.Build(Data(), 286, 58).Rows[c0.Y + 10];
+        a2.Handle(new MouseInput(c0.X + 2, c0.Y + 10, false, 0));
+        Check("mexer dentro da tira nao redesenha", !a2.Dirty);
+        a2.Handle(new MouseInput(1, 1, false, 0));
+        Check("sair da tira desliga o hover", a2.HoverKey is null && a2.Build(Data(), 286, 58).Rows[c0.Y + 10] != comHover);
+        a2.Handle(new MouseInput(c0.X + 1, c0.Y + 10, true, 0));
+        Check("clique na tira expande", !settings.HardwareCollapsed);
+        f = a2.Build(Data(), 286, 58);
+        Check("expandida: colunas voltam ao tamanho igual", f.Columns.Count == 2 && f.Columns[0].W == 110 && f.Columns[1].W == 110);
+        a2.Handle(new KeyInput(ConsoleKey.D2, '2'));
+        f = a2.Build(Data(), 286, 58);
+        Check("lado a lado: a tira da IA tambem abre com seta para a direita", Dump(f).Contains("◄  HARDWARE") && Dump(f).Split('\n').Any(l => l.TrimEnd().EndsWith("►")));
+        Check("IA recolhida: tira a direita e hardware com o espaco", f.Columns[1].W == 5 && f.Columns[0].W == 110 && Dump(f).Contains("Temperatura"));
+        a2.Handle(new KeyInput(ConsoleKey.D1, '1'));
+        f = a2.Build(Data(), 286, 58);
+        Check("as duas recolhidas: duas tiras", f.Columns.Count == 2 && f.Columns.All(c => c.W == 5));
+        var duas = Dump(f).Split('\n').Select(l => l.PadRight(300)).ToArray();
+        int Fim(ColumnView c) => Enumerable.Range(c.Y, 40).Last(r => duas[r].Substring(c.X, 5).Trim().Length > 0);
+        Check("as duas tiras tem a mesma altura", Fim(f.Columns[0]) == Fim(f.Columns[1]), $"{Fim(f.Columns[0])} x {Fim(f.Columns[1])}");
+        int Linha(ColumnView c) => Enumerable.Range(c.Y, 40).First(r => duas[r].Substring(c.X, 5).Trim() == "│");
+        Check("nome e linha ocupam as mesmas medidas nas duas tiras", Linha(f.Columns[0]) == Linha(f.Columns[1]), $"{Linha(f.Columns[0])} x {Linha(f.Columns[1])}");
+        Check("nome longo na tira termina em reticencias", string.Concat(Enumerable.Range(f.Columns[1].Y + 3, 13).Select(r => duas[r].Substring(f.Columns[1].X, 5).Trim())).StartsWith("INTELIGÊNCIA…"));
+
+        // Uma coluna so (empilhadas): ▼ abre e ▲ recolhe
         var vc = a2.Build(Data(), 90, 81);
-        Check("vertical: as duas recolhidas mantem os cabecalhos", Dump(vc).Contains("[+] HARDWARE") && Dump(vc).Contains("[+] INTELIG"));
+        Check("uma coluna: recolhidas mostram seta para baixo (abrir)", Dump(vc).Contains("▼  HARDWARE") && Dump(vc).Contains("▼  INTELIG"));
         a2.Handle(new KeyInput(ConsoleKey.D1, '1')); a2.Handle(new KeyInput(ConsoleKey.D2, '2'));
+        Check("uma coluna: abertas mostram seta para cima (recolher)", Dump(a2.Build(Data(), 90, 81)).Contains("▲  HARDWARE"));
+        var vh = a2.Build(Data(), 90, 81);
+        var cabecalho1 = Head(vh, vh.Columns[0]);
+        a2.Handle(new MouseInput(cabecalho1.X + 20, cabecalho1.Y, false, 0));
+        Check("hover tambem no cabecalho horizontal", a2.HoverKey == "fold:hardware");
+        a2.Handle(new MouseInput(0, 0, false, 0));
 
         // Idioma: dropdown e tecla L
         Check("idioma padrao e ingles", new Settings().Language == "en");
@@ -301,7 +337,12 @@ public class UiTests
         a9.Build(Data(), 286, 58);
         a9.Handle(new KeyInput(ConsoleKey.RightArrow, '\0'));
         var aba = a9.Build(Data(), 286, 58);
-        Check("seta direita abre Contas", Dump(aba).Contains("Claude Code") && aba.Columns.Count == 0);
+        Check("seta direita abre Processos, ao lado do Monitoramento", Dump(aba).Contains("lendo processos") && Dump(aba).Contains("Buscar"));
+        a9.Handle(new KeyInput(ConsoleKey.RightArrow, '\0'));
+        aba = a9.Build(Data(), 286, 58);
+        Check("seta direita de novo abre Contas", Dump(aba).Contains("Claude Code") && aba.Columns.Count == 0);
+        a9.Handle(new KeyInput(ConsoleKey.LeftArrow, '\0'));
+        a9.Build(Data(), 286, 58);
         a9.Handle(new KeyInput(ConsoleKey.LeftArrow, '\0'));
         Check("seta esquerda volta", a9.Build(Data(), 286, 58).Columns.Count == 2);
         aba = a9.Build(Data(), 286, 58);
@@ -312,12 +353,15 @@ public class UiTests
         Check("Esc em Contas volta ao Monitoramento", a9.Build(Data(), 286, 58).Columns.Count == 2);
 
         // Ajustes como aba: mesma barra superior, setas em ciclo, clique e tecla S
-        a9.Handle(new KeyInput(ConsoleKey.RightArrow, '\0'));
-        a9.Build(Data(), 286, 58);
+        for (var i = 0; i < 2; i++)
+        {
+            a9.Handle(new KeyInput(ConsoleKey.RightArrow, '\0'));
+            a9.Build(Data(), 286, 58);
+        }
         a9.Handle(new KeyInput(ConsoleKey.RightArrow, '\0'));
         aba = a9.Build(Data(), 286, 58);
         var topoAjustes = Dump(aba).Split('\n');
-        Check("direita, direita chega em Ajustes", Dump(aba).Contains("Hardware refresh") || Dump(aba).Contains("Atualização do hardware"));
+        Check("tres vezes a direita chega em Ajustes", Dump(aba).Contains("Hardware refresh") || Dump(aba).Contains("Atualização do hardware"));
         Check("Ajustes mantem abas, menu e status", topoAjustes[0].Contains("Monitoramento") && topoAjustes[0].Contains("Ajustes") && topoAjustes[0].Contains("Sair") && topoAjustes[2].Contains("CPU"));
         Check("Ajustes saiu do menu", !topoAjustes[0].Contains("S  Ajustes"));
         a9.Handle(new KeyInput(ConsoleKey.RightArrow, '\0'));
@@ -391,7 +435,7 @@ public class UiTests
             app.Build(dados, 90, 81);
             app.Handle(new KeyInput(ConsoleKey.S, 's'));
             app.Build(dados, 90, 81);
-            for (var i = 0; i < 6; i++) app.Handle(new KeyInput(ConsoleKey.DownArrow, '\0'));
+            for (var i = 0; i < 7; i++) app.Handle(new KeyInput(ConsoleKey.DownArrow, '\0'));
         }
 
         var (a40, log40) = NewApp();
@@ -491,7 +535,7 @@ public class UiTests
         f = a16.Build(semDriver, 90, 81);
         Check("sem driver: aba mostra o estado", Dump(f).Contains("PawnIO não instalado") && Dump(f).Contains("temperatura e potência"));
         Check("sem driver: conta como pendencia", Dump(f).Split('\n')[0].Contains("Ajustes (1)"), Dump(f).Split('\n')[0].Trim());
-        for (var i = 0; i < 7; i++) a16.Handle(new KeyInput(ConsoleKey.DownArrow, '\0'));
+        for (var i = 0; i < 8; i++) a16.Handle(new KeyInput(ConsoleKey.DownArrow, '\0'));
         a16.Handle(new KeyInput(ConsoleKey.Enter, '\r'));
         f = a16.Build(semDriver, 90, 81);
         Check("instalar pede confirmacao", Dump(f).Contains("namazso.PawnIO") && !log16.Contains("driver"));
@@ -668,12 +712,12 @@ public class UiTests
 
         // "Atualizado" por ultimo e separado, nos dois paineis
         var (a42, _) = NewApp();
-        var linhas42 = Dump(a42.Build(Data(), 90, 81)).Split('\n');
+        var linhas42 = Dump(a42.Build(Data(), 90, 82)).Split('\n');
         bool Vazia(string l) => l.Replace("│", "").Replace("┃", "").Trim().Length == 0;
         var atCopilot = Array.FindIndex(linhas42, l => l.Contains("Atualizado"));
-        var atClaude = Array.FindLastIndex(linhas42, l => l.Contains("Atualizado"));
         var tokensCopilot = Array.FindIndex(linhas42, l => l.Contains("Tokens"));
         var mesClaude = Array.FindIndex(linhas42, l => l.Contains("Este mês"));
+        var atClaude = Array.FindIndex(linhas42, mesClaude, l => l.Contains("Atualizado"));  // o primeiro depois do mes: o do PixelLab vem depois
         Check("Copilot: atualizado depois dos tokens, separado", atCopilot > tokensCopilot && Vazia(linhas42[atCopilot - 1]) && linhas42[atCopilot + 1].Contains('╰'));
         Check("Claude: atualizado depois do mes, separado", atClaude > mesClaude && Vazia(linhas42[atClaude - 1]) && linhas42[atClaude + 1].Contains('╰'));
 
@@ -690,7 +734,7 @@ public class UiTests
             var qb = asb.Build(Data(), lb, ab);
             var margemE = qb.Columns[0].X;
             var margemD = lb - (qb.Columns[^1].X + qb.Columns[^1].W);
-            Check($"{lb}x{ab}: margens, contando a celula da barra, equilibradas", lb >= 240 ? Math.Abs(margemE - margemD - 1) <= 1 : margemE <= 1 && margemD <= 1, $"{margemE}/{margemD}");
+            Check($"{lb}x{ab}: margens, contando a celula da barra, equilibradas", margemE >= 1 && Math.Abs(margemE - (margemD + 1)) <= 1, $"{margemE}/{margemD}");
             var cb = qb.Columns[^1];
             var linhasB = Dump(qb).Split('\n');
             Check($"{lb}x{ab}: barra de rolagem aparece", cb.ContentHeight > cb.H && linhasB.Skip(cb.Y).Take(cb.H).Count(l => l.Length > cb.X + cb.W - 1 && l[cb.X + cb.W - 1] is '┃' or '│') == cb.H);
@@ -703,6 +747,8 @@ public class UiTests
         Check("abas entre as setas", topo60.IndexOf('←') < topo60.IndexOf("Monitoramento") && topo60.IndexOf("Ajustes") < topo60.IndexOf('→') && topo60.IndexOf('←') >= 0, topo60.Trim());
         Check("monitoramento nao mostra navegar", !topo60.Contains("Navegar"));
         var seta = q60.Regions.First(r => r.Y == 0 && r.X == topo60.IndexOf('→') - 1);
+        a60.Handle(new MouseInput(seta.X + 1, 0, true, 0));
+        Check("a seta leva primeiro a processos", Dump(a60.Build(Data(), 286, 58)).Split('\n')[0].Contains("Processos"));
         a60.Handle(new MouseInput(seta.X + 1, 0, true, 0));
         var q61 = a60.Build(Data(), 286, 58);
         var topo61 = Dump(q61).Split('\n')[0];
@@ -718,12 +764,14 @@ public class UiTests
             var (at, _) = NewApp();
             at.Build(Data(), lt, 81);
             at.Handle(new KeyInput(ConsoleKey.S, 's'));
-            var cabecalho = string.Join(" ", Dump(at.Build(Data(), lt, 81)).Split('\n').Take(2));
+            var linhas = Dump(at.Build(Data(), lt, 81)).Split('\n');
+            var cabecalho = string.Join(" ", linhas.Take(3));
             Check($"{lt}: setas e menu cabem", cabecalho.Contains('←') && cabecalho.Contains('→') && cabecalho.Contains("Navegar") && cabecalho.Contains("Sair"), cabecalho.Trim());
+            Check($"{lt}: menu que desce fica separado das abas por uma linha vazia", linhas[1].Trim() == "" && linhas[2].Contains("Sair"), linhas[1]);
         }
 
         // Mostrar ou ocultar agentes
-        Check("agentes visiveis por padrao", new Settings().ShowCopilot && new Settings().ShowClaude);
+        Check("agentes visiveis por padrao", new Settings().ShowCopilot && new Settings().ShowClaude && new Settings().ShowPixelLab);
         var semChaves = System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Language\":\"pt\"}")!;
         Check("preferencia antiga continua mostrando os agentes", semChaves.ShowCopilot && semChaves.ShowClaude);
 
@@ -751,13 +799,14 @@ public class UiTests
         Check("so o Copilot", soCopilot.Contains("INTELIG") && soCopilot.Contains("GitHub Copilot") && !soCopilot.Contains("│ 5h "));
 
         settings.ShowCopilot = false;
-        foreach (var (lg, al, largura) in new[] { (286, 58, 110), (143, 58, 110), (90, 81, 90), (70, 90, 70) })
+        settings.ShowPixelLab = false;
+        foreach (var (lg, al, largura) in new[] { (286, 58, 110), (143, 58, 110), (90, 81, 89), (70, 90, 69) })
         {
             var (ag, _) = NewApp();
             var quadro = ag.Build(Data(), lg, al);
             var tela = Dump(quadro);
             Check($"{lg}x{al}: todos ocultos, a secao some", !tela.Contains("INTELIG") && !tela.Contains("│ 5h ") && !tela.Contains("GitHub Copilot") && tela.Contains("HARDWARE"));
-            Check($"{lg}x{al}: hardware sozinho e centralizado", quadro.Columns.Count == 1 && quadro.Columns[0].W == largura && Math.Abs(quadro.Columns[0].X - (lg - largura) / 2) <= 1, $"x={quadro.Columns[0].X} w={quadro.Columns[0].W}");
+            Check($"{lg}x{al}: hardware sozinho e centralizado", quadro.Columns.Count == 1 && quadro.Columns[0].W == largura && Math.Abs(quadro.Columns[0].X - (lg - largura + 1) / 2) <= 1, $"x={quadro.Columns[0].X} w={quadro.Columns[0].W}");
         }
         var (a52, _) = NewApp();
         var tudoFaltando = Data(needsLogin: true, claudeLogged: false);
@@ -769,7 +818,7 @@ public class UiTests
         var recolhida = settings.AiCollapsed;
         a52.Handle(new KeyInput(ConsoleKey.D2, '2'));
         Check("tecla 2 nao faz nada sem a secao", settings.AiCollapsed == recolhida);
-        settings.ShowCopilot = settings.ShowClaude = true;
+        settings.ShowCopilot = settings.ShowClaude = settings.ShowPixelLab = true;
 
         // Atualizacoes
         var (a30, log30) = NewApp();

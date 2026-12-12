@@ -118,7 +118,7 @@ sealed partial class GitHubAuth : IDisposable
     }
 
     // explorer.exe abre a URL no navegador padrao do usuario sem herdar a elevacao de administrador.
-    static void OpenBrowser(string url)
+    internal static void OpenBrowser(string url)
     {
         try { Process.Start(new ProcessStartInfo("explorer.exe", url) { UseShellExecute = false }); }
         catch (Exception) { /* o usuario ainda ve a URL na tela */ }
